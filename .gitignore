@@ -1,0 +1,28 @@
+# Terraform working files and state
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.plan
+*.tfplan.*
+tfplan
+plan.out
+*.tfvars
+*.tfvars.json
+*.auto.tfvars*
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Secrets and local evidence
+.env
+.env.*
+*.pem
+*.key
+credentials*
+evidence/
