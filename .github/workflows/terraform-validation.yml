@@ -1,0 +1,106 @@
+name: Terraform Docker Assignment
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.11.4
+          terraform_wrapper: false
+
+      - name: Verify environment
+        run: |
+          mkdir -p evidence
+          {
+            terraform version
+            docker version
+            docker ps
+          } 2>&1 | tee evidence/01-environment.txt
+
+      - name: Initialize format and validate
+        run: |
+          {
+            terraform init -no-color
+            terraform fmt
+            terraform validate -no-color
+          } 2>&1 | tee evidence/02-validate.txt
+
+      - name: Plan and deploy
+        id: deploy
+        run: |
+          terraform plan -no-color 2>&1 | tee evidence/03-plan.txt
+          terraform apply -auto-approve -no-color 2>&1 | tee evidence/04-apply.txt
+
+      - name: Verify network bind mount and HTTP tests
+        run: |
+          {
+            docker ps
+            docker network inspect iac-validation-net
+            for attempt in {1..15}; do
+              if docker exec test-client wget -T 2 -qO- http://web; then
+                break
+              fi
+              sleep 2
+            done
+            docker exec test-client wget -qO- http://web
+            docker inspect --format '{{json .Mounts}}' web
+            test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/usr/share/nginx/html/index.html"}}{{.Type}} {{.RW}}{{end}}{{end}}' web)" = "bind false"
+            bash test.sh
+            echo "Test exit code: $?"
+            if bash test.sh http://web/missing.html; then
+              echo "ERROR: negative test unexpectedly passed"
+              exit 1
+            else
+              code=$?
+              echo "Negative test exit code: $code"
+              test "$code" -eq 1
+            fi
+          } 2>&1 | tee evidence/05-connectivity.txt
+
+      - name: Confirm second plan has no changes
+        run: |
+          terraform plan -no-color -detailed-exitcode 2>&1 | tee evidence/06-no-changes.txt
+
+      - name: Destroy infrastructure
+        if: ${{ always() && steps.deploy.outcome != 'skipped' }}
+        run: |
+          {
+            terraform destroy -auto-approve -no-color
+            docker ps -a
+            docker network ls
+            test -z "$(terraform state list)"
+            if docker container inspect web >/dev/null 2>&1 || docker container inspect test-client >/dev/null 2>&1 || docker network inspect iac-validation-net >/dev/null 2>&1; then
+              echo "ERROR: project resources still exist"
+              exit 1
+            fi
+            echo "Cleanup verified: project containers and network removed."
+          } 2>&1 | tee evidence/07-destroy.txt
+
+      - name: Upload terminal evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-verification-evidence
+          path: evidence/
+          if-no-files-found: warn
